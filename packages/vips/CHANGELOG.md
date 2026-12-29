@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Bug Fixes
+
+-   Generate an SDR JPEG sub-size when the HDR encoder rejects its gain map for a missing ICC marker ([#89145](https://github.com/WordPress/gutenberg/issues/89145)).
+
 ## 5.4.0 (2026-12-16)
 
 ### Bug Fixes

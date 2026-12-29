@@ -778,7 +778,8 @@ function resizeAndCropAnimation(
  * UltraHDR JPEGs are auto-detected and preserved: libvips's `uhdrload*`
  * has higher priority than `jpegload*`, so `newFromBuffer`/`thumbnailBuffer`
  * decode the gain map alongside the base image, and `jpegsave*` delegates
- * to `uhdrsave*` on output when a gain map is attached.
+ * to `uhdrsave*` on output when a gain map is attached. If the encoder
+ * rejects the gain map for a missing ICC marker, generate an SDR sub-size.
  *
  * Sub-sizes of animated GIF and WebP images keep every frame when
  * `preserveAnimation` is set, as it is by default from the
@@ -890,19 +891,8 @@ export async function resizeImage(
 		const isHighBitDepth = saveBitdepth > 8;
 		const sourceImage = image;
 
-		if ( frames > 1 && resize.crop ) {
-			image = resizeAndCropAnimation(
-				vips,
-				buffer,
-				strOptions,
-				resize,
-				width,
-				pageHeight,
-				smartCrop
-			);
-			image.onProgress = onProgress;
-		} else {
-			image = applyResizeAndCrop(
+		const resizeBuffer = () =>
+			applyResizeAndCrop(
 				resize,
 				width,
 				pageHeight,
@@ -929,6 +919,20 @@ export async function resizeImage(
 					return thumb;
 				}
 			);
+
+		if ( frames > 1 && resize.crop ) {
+			image = resizeAndCropAnimation(
+				vips,
+				buffer,
+				strOptions,
+				resize,
+				width,
+				pageHeight,
+				smartCrop
+			);
+			image.onProgress = onProgress;
+		} else {
+			image = resizeBuffer();
 		}
 
 		const saveOptions = buildSaveOptions( {
@@ -971,21 +975,48 @@ export async function resizeImage(
 		try {
 			outBuffer = image.writeToBuffer( `.${ ext }`, saveOptions );
 		} catch ( error ) {
-			// A frame that fails to decode only surfaces here, when the
-			// pipeline runs. Fall back to a first-frame sub-size, as for
-			// animations over the memory budget.
-			if ( ! strOptions || ! inProgressOperations.has( id ) ) {
-				throw error;
+			// Some ISO gain-map JPEGs decode correctly, but libuhdr cannot
+			// re-encode their alternate colour space without an ICC marker.
+			// Generate an SDR sub-size instead of failing the whole upload.
+			// Rebuild the pipeline: a failed write may have consumed the
+			// sequential JPEG decoder, so retrying the same image is unsafe.
+			if (
+				type === 'image/jpeg' &&
+				sourceImage.gainmap &&
+				inProgressOperations.has( id ) &&
+				typeof error === 'object' &&
+				error !== null &&
+				'message' in error &&
+				String( error.message ).includes(
+					'The ICC marker in gainmap jpeg is missing'
+				)
+			) {
+				// eslint-disable-next-line no-console -- Deliberately log the degradation.
+				console.warn(
+					'[vips] Generating an SDR sub-size: encoding the HDR gain map requires a missing ICC profile.'
+				);
+				image = resizeBuffer();
+				outBuffer = image.writeToBuffer( `.${ ext }`, {
+					...saveOptions,
+					keep: stripMeta ? 'icc' : 'exif|xmp|iptc|icc|other',
+				} );
+			} else {
+				// A frame that fails to decode only surfaces here, when the
+				// pipeline runs. Fall back to a first-frame sub-size, as for
+				// animations over the memory budget.
+				if ( ! strOptions || ! inProgressOperations.has( id ) ) {
+					throw error;
+				}
+				// eslint-disable-next-line no-console -- Deliberately log the degradation.
+				console.warn(
+					'[vips] Generating a static sub-size from the first frame: a later frame of this animation could not be decoded.',
+					error
+				);
+				return resizeImage( id, buffer, type, resize, {
+					...options,
+					preserveAnimation: false,
+				} );
 			}
-			// eslint-disable-next-line no-console -- Deliberately log the degradation.
-			console.warn(
-				'[vips] Generating a static sub-size from the first frame: a later frame of this animation could not be decoded.',
-				error
-			);
-			return resizeImage( id, buffer, type, resize, {
-				...options,
-				preserveAnimation: false,
-			} );
 		}
 
 		const result = {

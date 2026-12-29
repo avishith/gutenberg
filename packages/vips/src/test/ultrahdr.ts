@@ -260,6 +260,72 @@ describe( 'UltraHDR helpers', () => {
 			);
 		} );
 
+		it.each( [
+			[ true, 'icc|gainmap', 'icc' ],
+			[ false, 'all', 'exif|xmp|iptc|icc|other' ],
+		] as const )(
+			'retries a JPEG resize without gain-map metadata when the HDR encoder lacks an ICC marker (stripMeta: %s)',
+			async ( stripMeta, initialKeep, fallbackKeep ) => {
+				const source = new MockImage();
+				source.gainmap = new MockImage();
+				mockNewFromBuffer.mockReturnValueOnce( source );
+				// wasm-vips attaches its error details as an array to the
+				// WebAssembly.Exception rather than throwing a JS Error.
+				mockWriteToBuffer.mockImplementationOnce( () => {
+					throw Object.assign( new Error(), {
+						message: [
+							'vips::Error',
+							'uhdr: The ICC marker in gainmap jpeg is missing.',
+						],
+					} );
+				} );
+
+				const result = await resizeImage(
+					'itemId',
+					new ArrayBuffer( 16 ),
+					'image/jpeg',
+					{ width: 100, height: 100 },
+					{ stripMeta }
+				);
+
+				expect( result.width ).toBe( 100 );
+				expect( mockThumbnailBuffer ).toHaveBeenCalledTimes( 2 );
+				expect( mockWriteToBuffer ).toHaveBeenNthCalledWith(
+					1,
+					'.jpeg',
+					expect.objectContaining( { keep: initialKeep } )
+				);
+				expect( mockWriteToBuffer ).toHaveBeenNthCalledWith(
+					2,
+					'.jpeg',
+					expect.objectContaining( { keep: fallbackKeep } )
+				);
+				expect( console ).toHaveWarnedWith(
+					expect.stringContaining( 'Generating an SDR sub-size' )
+				);
+			}
+		);
+
+		it( 'propagates unrelated HDR JPEG encoding failures', async () => {
+			const source = new MockImage();
+			source.gainmap = new MockImage();
+			mockNewFromBuffer.mockReturnValueOnce( source );
+			const error = new Error( 'JPEG encoding failed' );
+			mockWriteToBuffer.mockImplementationOnce( () => {
+				throw error;
+			} );
+
+			await expect(
+				resizeImage( 'itemId', new ArrayBuffer( 16 ), 'image/jpeg', {
+					width: 100,
+					height: 100,
+				} )
+			).rejects.toBe( error );
+
+			expect( mockThumbnailBuffer ).toHaveBeenCalledTimes( 1 );
+			expect( mockWriteToBuffer ).toHaveBeenCalledTimes( 1 );
+		} );
+
 		it( 'skips gain-map crop when no gain map is present', async () => {
 			const thumb = new MockImage();
 			thumb.width = 200;
